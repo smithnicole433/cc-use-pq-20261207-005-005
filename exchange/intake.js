@@ -3,6 +3,7 @@ import {
 } from './wire.js';
 import { event, json, parse } from '../desk/database.js';
 import { validateReport } from '../desk/reports.js';
+import { validateRepresentation } from '../desk/representations.js';
 import { maximumTtl } from './dispatch.js';
 
 const clockSkew = 300_000;
@@ -24,11 +25,13 @@ function incomingSummary(row) {
 }
 
 export class Intake {
-  constructor(db, identity, authority, reports) {
+  constructor(db, identity, authority, reports, disclosures, representations) {
     this.db = db;
     this.identity = identity;
     this.authority = authority;
     this.reports = reports;
+    this.disclosures = disclosures;
+    this.representations = representations;
   }
 
   incoming(peer, message) {
@@ -38,6 +41,15 @@ export class Intake {
   decide(packet, payload, now) {
     const { header } = packet;
     ensure(header.expires - header.issued <= maximumTtl, 'FORMAT', '密封有效期超出上限');
+    if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+      && Object.hasOwn(payload, 'representation')) {
+      return { ...this.decideView(packet, payload, now), kind: 'representation' };
+    }
+    return this.decideReport(packet, payload, now);
+  }
+
+  decideReport(packet, payload, now) {
+    const { header } = packet;
     shape(payload, ['grantId', 'purpose', 'report']);
     id(payload.grantId);
     id(payload.purpose);
@@ -71,6 +83,46 @@ export class Intake {
     const result = this.reports.decide(report, header.from, header.message, grant.id, now);
     if (result.outcome === 'APPLIED') {
       this.authority.consume(grant);
+    }
+    return result;
+  }
+
+  decideView(packet, payload, now) {
+    const { header } = packet;
+    shape(payload, ['disclosureId', 'purpose', 'representation']);
+    id(payload.disclosureId);
+    ensure(payload.purpose === 'assurance', 'FORMAT', '受限交付用途无效');
+    const representation = validateRepresentation(payload.representation);
+    ensure(representation.signedAt <= header.issued, 'FORMAT', '受限表示签发时刻晚于密封时刻');
+    if (now >= header.expires) {
+      return decision('REJECTED', 'EXPIRED');
+    }
+    if (header.issued > now + clockSkew) {
+      return decision('DEFERRED', 'FUTURE_ISSUED');
+    }
+    const disclosure = this.disclosures.get(payload.disclosureId, 'in');
+    const violation = this.disclosures.active(disclosure, {
+      peer: header.from,
+      subject: representation.subject,
+      referral: representation.referral,
+      fields: json(representation.disclosed),
+    }, now);
+    if (violation) {
+      if (violation === 'UNKNOWN_DISCLOSURE' || (violation === 'DISCLOSURE_WINDOW' && now < disclosure.starts)) {
+        return decision('DEFERRED', violation);
+      }
+      return decision('REJECTED', violation);
+    }
+
+    const existing = this.db.one(`SELECT 1 FROM received_representations
+      WHERE peer=? AND report=? AND spec=? AND sequence=?`,
+    header.from, representation.report, json(representation.disclosed), representation.sequence);
+    if (!existing && disclosure.used >= disclosure.allowance) {
+      return decision('REJECTED', 'DISCLOSURE_LIMIT');
+    }
+    const result = this.representations.decide(representation, header.from, header.message, disclosure.id, now);
+    if (result.outcome === 'APPLIED') {
+      this.disclosures.consume(disclosure);
     }
     return result;
   }

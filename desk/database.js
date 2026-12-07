@@ -93,6 +93,75 @@ CREATE TABLE IF NOT EXISTS received_reports (
         DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE INDEX IF NOT EXISTS received_referral ON received_reports(referral, peer, report, version);
+CREATE TABLE IF NOT EXISTS disclosures (
+    id TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK(direction IN ('out', 'in')),
+    peer TEXT NOT NULL REFERENCES peers(institution),
+    referral TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    fields TEXT NOT NULL,
+    starts INTEGER NOT NULL,
+    ends INTEGER NOT NULL,
+    allowance INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= allowance),
+    withdrawn INTEGER,
+    reason TEXT,
+    PRIMARY KEY(id, direction)
+) STRICT;
+CREATE TABLE IF NOT EXISTS representations (
+    digest TEXT PRIMARY KEY,
+    report TEXT NOT NULL,
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    spec TEXT NOT NULL,
+    view_hash TEXT NOT NULL,
+    data TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    source_version INTEGER NOT NULL,
+    source_digest TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    UNIQUE(report, spec, sequence),
+    UNIQUE(report, spec, view_hash),
+    FOREIGN KEY(report, source_version) REFERENCES reports(report, version)
+) STRICT;
+CREATE TABLE IF NOT EXISTS deliveries (
+    message TEXT PRIMARY KEY,
+    peer TEXT NOT NULL REFERENCES peers(institution),
+    disclosure_id TEXT NOT NULL,
+    report TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    digest TEXT NOT NULL REFERENCES representations(digest),
+    packet TEXT NOT NULL,
+    packet_hash TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    expires INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('READY','OFFERED','DEFERRED','DELIVERED','REJECTED','STOPPED')),
+    offer_count INTEGER NOT NULL DEFAULT 0,
+    offered_at INTEGER,
+    receipt TEXT,
+    receipt_at INTEGER,
+    stop_reason TEXT,
+    UNIQUE(disclosure_id, report, sequence)
+) STRICT;
+CREATE INDEX IF NOT EXISTS deliveries_peer ON deliveries(peer, state, created);
+CREATE TABLE IF NOT EXISTS received_representations (
+    peer TEXT NOT NULL REFERENCES peers(institution),
+    report TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    referral TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    data TEXT NOT NULL,
+    signed_at INTEGER NOT NULL,
+    issuer TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    source_message TEXT NOT NULL,
+    disclosure_id TEXT NOT NULL,
+    PRIMARY KEY(peer, report, spec, sequence),
+    FOREIGN KEY(peer, source_message) REFERENCES incoming(peer, message)
+        DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE INDEX IF NOT EXISTS received_view_referral ON received_representations(referral, peer, report, sequence);
 CREATE TABLE IF NOT EXISTS audit (
     number INTEGER PRIMARY KEY,
     time INTEGER NOT NULL,

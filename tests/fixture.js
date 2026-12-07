@@ -11,7 +11,8 @@ export function pair(t) {
   const lab = newIdentity('lab');
   const hospital = newIdentity('hospital');
   const unknown = newIdentity('other-hospital');
-  const endpoints = { lab, hospital, unknown };
+  const qc = newIdentity('qc-office');
+  const endpoints = { lab, hospital, unknown, qc };
   const opened = new Set();
   let clock = NOW;
   const open = (endpoint, at = () => clock) => {
@@ -84,4 +85,32 @@ export function prepare(desk, version = 1, overrides = {}) {
 
 export function offer(desk, message) {
   return desk.offer({ message });
+}
+
+export function disclosure(overrides = {}) {
+  return {
+    id: 'qc-disclosure',
+    direction: 'out',
+    peer: 'qc-office',
+    referral: 'referral-a',
+    subject: 'case-token',
+    fields: ['summary'],
+    starts: NOW - 1000,
+    ends: NOW + 100_000,
+    allowance: 4,
+    ...overrides,
+  };
+}
+
+export function restricted(env, overrides = {}, inboundOverrides = {}) {
+  const qc = env.open('qc');
+  env.lab.connect(qc.card());
+  qc.connect(env.lab.card());
+  env.lab.registerDisclosure(disclosure(overrides));
+  qc.registerDisclosure(disclosure({ ...overrides, direction: 'in', peer: 'lab', ...inboundOverrides }));
+  return qc;
+}
+
+export function present(desk, version = 1, overrides = {}) {
+  return desk.present({ disclosureId: 'qc-disclosure', report: 'report-a', version, ttlMs: 30_000, ...overrides });
 }

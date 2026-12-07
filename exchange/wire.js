@@ -229,9 +229,10 @@ export function openEnvelope(input, receiver, sender) {
 }
 
 export const outcomes = ['APPLIED', 'ALREADY_CURRENT', 'REJECTED', 'DEFERRED'];
+export const receiptKinds = ['report', 'representation'];
 
 function receiptBody(input) {
-  shape(input, ['from', 'to', 'message', 'packetHash', 'outcome', 'reason', 'time']);
+  shape(input, ['from', 'to', 'message', 'packetHash', 'outcome', 'reason', 'time'], ['kind']);
   id(input.from);
   id(input.to);
   id(input.message);
@@ -239,6 +240,9 @@ function receiptBody(input) {
   ensure(outcomes.includes(input.outcome), 'FORMAT', '回执状态无效');
   id(input.reason);
   int(input.time);
+  if (input.kind !== undefined) {
+    ensure(receiptKinds.includes(input.kind), 'FORMAT', '回执类别无效');
+  }
   return input;
 }
 
@@ -251,6 +255,7 @@ export function closeReceipt(packet, decision, identity, now) {
     outcome: decision.outcome,
     reason: decision.reason,
     time: now,
+    ...(decision.kind === undefined ? {} : { kind: decision.kind }),
   });
   return { protocol: receiptProtocol, body, signature: signed(receiptProtocol, body, identity.signPrivate) };
 }

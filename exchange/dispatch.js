@@ -126,10 +126,11 @@ export class Dispatch {
 
   acceptReceipt(receipt, now) {
     shape(receipt, ['protocol', 'body', 'signature']);
-    shape(receipt.body, ['from', 'to', 'message', 'packetHash', 'outcome', 'reason', 'time']);
+    shape(receipt.body, ['from', 'to', 'message', 'packetHash', 'outcome', 'reason', 'time'], ['kind']);
     const row = this.row(receipt.body.message);
     const other = this.authority.peer(row.peer, false);
     const body = checkReceipt(receipt, other, this.identity);
+    ensure(body.kind !== 'representation', 'RECEIPT_KIND', '报告全文送件不能登记受限表示回执');
     ensure(body.packetHash === row.packet_hash && row.offer_count > 0, 'RECEIPT_MISMATCH',
       '回执未对应已实际取出的同一密封件');
     ensure(body.time >= row.created - 300_000 && body.time <= now + 300_000,

@@ -1,7 +1,10 @@
 import { Authority } from './authority.js';
 import { Database, event } from './database.js';
 import { Reports } from './reports.js';
+import { Disclosures } from './disclosures.js';
+import { Representations } from './representations.js';
 import { Dispatch } from '../exchange/dispatch.js';
+import { Presentations } from '../exchange/present.js';
 import { Intake } from '../exchange/intake.js';
 import { reconcile } from './reconcile.js';
 import { referralView } from './case-view.js';
@@ -14,8 +17,13 @@ export class ExchangeDesk {
     this.clock = clock;
     this.authority = new Authority(this.db, identity.institution);
     this.reports = new Reports(this.db, identity.institution);
+    this.disclosureRegistry = new Disclosures(this.db, identity.institution, this.authority);
+    this.views = new Representations(this.db, identity.institution, this.reports);
     this.dispatch = new Dispatch(this.db, this.identity, this.authority, this.reports);
-    this.intake = new Intake(this.db, this.identity, this.authority, this.reports);
+    this.presentations = new Presentations(this.db, this.identity, this.authority,
+      this.disclosureRegistry, this.reports, this.views);
+    this.intake = new Intake(this.db, this.identity, this.authority, this.reports,
+      this.disclosureRegistry, this.views);
   }
 
   close() {
@@ -38,7 +46,8 @@ export class ExchangeDesk {
   disable(input) {
     return this.change('peer-disable', (now) => {
       const peer = this.authority.disablePeer(input, now);
-      const stopped = this.dispatch.stopPeer(peer.institution, 'PEER_DISABLED');
+      const stopped = this.dispatch.stopPeer(peer.institution, 'PEER_DISABLED')
+        + this.presentations.stopPeer(peer.institution, 'PEER_DISABLED');
       return event(peer.institution, { peer, stopped }, { reason: input.reason, stopped });
     });
   }
@@ -55,6 +64,20 @@ export class ExchangeDesk {
     });
   }
 
+  registerDisclosure(input) {
+    return this.change('disclosure-add', (now) => this.disclosureRegistry.add(input, now));
+  }
+
+  withdrawDisclosure(input) {
+    return this.change('disclosure-withdraw', (now) => {
+      const disclosure = this.disclosureRegistry.withdraw(input, now);
+      const stopped = disclosure.direction === 'out'
+        ? this.presentations.stopDisclosure(disclosure.id, 'DISCLOSURE_WITHDRAWN')
+        : 0;
+      return event(disclosure.id, { disclosure, stopped }, { direction: disclosure.direction, stopped });
+    });
+  }
+
   issue(input) {
     return this.change('report-issue', (now) => this.reports.issue(input, now));
   }
@@ -63,9 +86,22 @@ export class ExchangeDesk {
     return this.change('outgoing-prepare', (now) => this.dispatch.prepare(input, now));
   }
 
+  present(input) {
+    return this.change('delivery-present', (now) => this.presentations.present(input, now));
+  }
+
   offer(input) {
     shape(input, ['message']);
-    return this.change('outgoing-offer', (now) => this.dispatch.offer(input.message, now));
+    return this.change('outgoing-offer', (now) => {
+      try {
+        return this.dispatch.offer(input.message, now);
+      } catch (error) {
+        if (error?.code !== 'UNKNOWN_MESSAGE') {
+          throw error;
+        }
+        return this.presentations.offer(input.message, now);
+      }
+    });
   }
 
   receive(packet) {
@@ -84,7 +120,7 @@ export class ExchangeDesk {
       if (peer !== null) {
         this.authority.peer(peer, false);
       }
-      const stopped = this.dispatch.expire(peer, now, limit);
+      const stopped = [...this.dispatch.expire(peer, now, limit), ...this.presentations.expire(peer, now, limit)];
       const receipts = this.intake.expire(peer, now, limit);
       return event(peer ?? this.identity.institution, { stopped, receipts }, {
         stopped,
@@ -94,7 +130,16 @@ export class ExchangeDesk {
   }
 
   acknowledge(receipt) {
-    return this.change('receipt-record', (now) => this.dispatch.acceptReceipt(receipt, now));
+    return this.change('receipt-record', (now) => {
+      try {
+        return this.dispatch.acceptReceipt(receipt, now);
+      } catch (error) {
+        if (error?.code !== 'UNKNOWN_MESSAGE') {
+          throw error;
+        }
+        return this.presentations.acceptReceipt(receipt, now);
+      }
+    });
   }
 
   peers() {
@@ -106,6 +151,11 @@ export class ExchangeDesk {
     return this.authority.listGrants(query.peer);
   }
 
+  disclosures(query = {}) {
+    shape(query, [], ['peer']);
+    return this.disclosureRegistry.list(query.peer);
+  }
+
   outgoing(query = {}) {
     return this.dispatch.list(query);
   }
@@ -113,6 +163,23 @@ export class ExchangeDesk {
   outgoingDetail(query) {
     shape(query, ['message']);
     return this.dispatch.details(query.message);
+  }
+
+  deliveries(query = {}) {
+    return this.presentations.list(query);
+  }
+
+  deliveryDetail(query) {
+    shape(query, ['message']);
+    return this.presentations.details(query.message);
+  }
+
+  representations(query) {
+    return this.views.received(query);
+  }
+
+  representationBasis(query) {
+    return this.views.basis(query);
   }
 
   incoming(query = {}) {
@@ -141,6 +208,6 @@ export class ExchangeDesk {
   }
 
   verify() {
-    return reconcile(this.db, this.authority, this.identity);
+    return reconcile(this.db, this.authority, this.disclosureRegistry, this.identity);
   }
 }

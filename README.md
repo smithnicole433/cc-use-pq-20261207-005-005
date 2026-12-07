@@ -11,7 +11,7 @@
     npm run demo
     node bin/desk.js --help
 
-演示启动两个独立 SQLite 账本，补充报告先抵达时接收方签发暂存回执；重开账本后接收前序，再重审补充报告并签发正式回执。发送侧核对回执后才标记送达。演示同时验证原密文重复来件及两端的审计一致性。
+演示启动两个独立 SQLite 账本，补充报告先抵达时接收方签发暂存回执；重开账本后接收前序，再重审补充报告并签发正式回执。发送侧核对回执后才标记送达。演示同时验证原密文重复来件及两端的审计一致性。演示的质控部分另起实验室、临床机构、质控机构三套账本：先办理临床全文与质控受限表示的领取与回签，随后依次签发仅私有备注变化的修订（质控侧不产生新交付）和可见结论变化的修订（质控链接续推进），并复核两份旧回执与受限表示的原件依据。
 
 `desk/clinic.js` 导出 `ExchangeDesk`，以数据库路径、机构身份对象和可选毫秒时钟初始化。调用是同步的，宿主应在完成操作后调用 close。命令行可为每一机构生成单独的私有身份文件。identity-new 只向标准输出返回公开机构卡，私有文件以 0600 创建，已有文件不覆盖。正常操作用 --db 与 --identity 指定文件，JSON 请求可用文件路径或短横线读标准输入。Unix 系统上，命令行要求数据库所在目录及私有文件仅限本用户访问。
 
@@ -33,6 +33,23 @@
 
 发送方停发只约束本地继续取件，已在外传输中的包仍可能依接收端自身许可办理，因此随后可登记核验成功的业务回执，同时保留本地停发原因。接收方已正式收取的报告继续保留原回执和版本历史。两端的额度各自独立，接收侧仅在正式采用新的版本时扣减。
 
+## 面向质控的受限交付
+
+临床全文传递之外，交换台支持向质控机构交付受限表示：发送方从已签发报告中只提取双方登记允许披露的字段，质控方核验的是一份与原文分离、可独立确认的表示，既不取得原件，也取得不能借以枚举私有备注的材料。
+
+| 操作 | 输入和业务结果 |
+|---|---|
+| disclosure-add、disclosures | 登记或查看受限交付。字段 id、direction、peer、referral、subject、fields、starts、ends、allowance，方向、窗口与额度规则同许可。fields 为按字典序登记的可披露内容字段（summary、note 的非空子集），质控用途通常只登记 summary。同一标识重复登记须完全一致，异内容不能覆盖。 |
+| disclosure-withdraw | id、direction、reason。停止该登记的后续交付，发送侧未完结交付同时停发，已签回执与已收取表示保留。 |
+| present | disclosureId、report、version、ttlMs。为该版本派生受限表示并创建限定有效期的密封交付，消耗一次登记额度。相同登记下重复提交同一可见内容返回原交付；可见内容未变化的版本不产生新交付，返回 viewUnchanged。 |
+| deliveries、delivery-detail | 按 peer、state 查询受限交付，明细含表示正文与已签回执。 |
+| representations | peer、report，可选 sequence。接收侧查询已正式收取的受限表示：披露字段、视图、序号、前序摘要、来源承诺、摘要及收取来源。 |
+| representation-basis | report、sequence，可选 disclosed。发送侧追溯一份受限表示的依据：来源版本、来源摘要、承诺随机盐，以及与该表示一致的全部原件版本，供有权核验原件时对照。 |
+
+受限表示按（报告、披露字段）各自成链：序号只对实际可见内容的变化递增，前序摘要衔接上一份表示。表示含披露字段清单、视图、签发方、来源承诺与来源签发时刻，不含报告版本号及任何未登记字段。仅私有备注变化的修订不派生新表示，质控端无法从交付、缺段说明或序号变化推断私有修订；可见结论变化时，新表示直接衔接上一条质控可见表示，接收链不等待任何未交付的中间版本。来源承诺为加盐摘要（representation-source/1），盐只存于发送端，质控方无法借此猜测私有备注；核验原件时由发送侧经 representation-basis 出示盐与来源版本。
+
+受限交付的密封、取件、接收、暂存、重审、到期清理流程与全文送件一致，offer、ack、expire、peer-disable 对两类送件同样生效。正式收取的受限表示得到与全文回执同一格式的签名回执，但正文携带 kind=representation 标记：它只确认该份受限表示的收取，不能登记到全文送件，也不构成对原报告全文的确认；不带该标记的全文回执同样不能登记到受限交付。
+
 ## 签名密封、接收与回执
 
 JSON 由 exchange/wire.js 规范化，对象键按 UTF-16 字典序，数组保留顺序，标量按 Node JSON 编码。密封件版本 referral-envelope/1，外部含 header、ciphertext、tag、signature。header 含 from、to、message、issued、expires、ephemeral、nonce。临时 X25519 密钥和收件机构 X25519 公钥建立共享秘密，HKDF-SHA256 派生 AES-256-GCM 密钥，头部作为附加认证数据；发送机构以 Ed25519 签名覆盖协议标识和完整头部、密文、认证标签。协议正文包含 grantId、purpose、report；密文上限 64 KiB。签名不符或未登记者产生错误，未核验的正文不成为业务记录。密封件最长七天，到期不再应用。
@@ -45,9 +62,9 @@ retry 以 peer 和 message 重审待处理密文。必须重新判断本地许�
 
 ## 查询与校验
 
-- outgoing 与 incoming 可按 peer 查询，可对送件筛 state 或对收件筛 deferred，limit 默认 100。
-- outgoing-detail 按 message、incoming-detail 按 peer 与 message 返回状态及目前的已签回执。
-- report 按 peer、report 查询已正式收取的当前版本，可指定 version 核查历史。timeline 按 referral 查询签发版本列表，添加 peer 后查看该对端的本地接收历史。
+- outgoing 与 incoming 可按 peer 查询，可对送件筛 state 或对收件筛 deferred，limit 默认 100。deliveries 以同样方式查询受限交付。
+- outgoing-detail 按 message、incoming-detail 按 peer 与 message、delivery-detail 按 message 返回状态及目前的已签回执。
+- report 按 peer、report 查询已正式收取的当前版本，可指定 version 核查历史。representations 按 peer、report 查询已正式收取的受限表示，可指定 sequence。representation-basis 在发送侧追溯受限表示的原件依据。timeline 按 referral 查询签发版本列表，添加 peer 后查看该对端的本地接收历史。
 - referral 以 referral 和 peer 给出该转诊与对端相关的许可、当前报告摘要与发送状态，视图只含必要的办理索引及状态。
-- audit 支持 after 和 limit 分页。verify 核对审计链、SQLite 引用、送件签名、待重审密封件、回执、报告修订链及许可额度。
+- audit 支持 after 和 limit 分页。verify 核对审计链、SQLite 引用、送件与受限交付签名、待重审密封件、回执类别、报告修订链、受限表示链及许可与登记额度。
 - SQLite 使用 WAL、外键与同步提交。写事务获取写锁并验证本地办理时钟不倒退。独立单位的数据库绑定既定公钥卡。对历史数据的验证依赖本地可信存储和受保护的备份，摘要链用于查出损坏和可核查的不一致。
